@@ -3,6 +3,9 @@ using Airport.Api.ErrorHandling;
 using Airport.Infrastructure.Identity;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
+using OpenTelemetry;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 using Serilog;
 using Serilog.Formatting.Compact;
 using Serilog.Sinks.SystemConsole.Themes;
@@ -18,6 +21,7 @@ public static class ServiceCollectionExtensions
         IHostEnvironment environment)
     {
         services.AddLogging(configuration, environment);
+        services.AddObservability(configuration);
         services.AddControllers();
         services.AddOpenApi();
         services.AddErrorHandling();
@@ -43,6 +47,8 @@ public static class ServiceCollectionExtensions
     private static void AddLogging(this IServiceCollection services, IConfiguration configuration,
         IHostEnvironment environment)
     {
+        services.AddLogging(logging => logging.ClearProviders());
+
         services.AddSerilog((serviceProvider, config) =>
         {
             config
@@ -71,7 +77,39 @@ public static class ServiceCollectionExtensions
                     fileSizeLimitBytes: 100 * 1024 * 1024,
                     retainedFileCountLimit: 31);
             }
-        });
+        },
+        // Every event Serilog accepts is also handed to the other logger providers, including OpenTelemetry's:
+        // logs reach the OTLP backend with their TraceId and SpanId, next to the trace they belong to.
+        writeToProviders: true);
+    }
+
+    private static void AddObservability(this IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddOpenTelemetry()
+            // Every span, metric and log carries service.name, so one backend can tell services apart.
+            .ConfigureResource(resource => resource.AddService(serviceName: "Airport.Api"))
+            .WithTracing(tracing => tracing
+                // The root span of every request. Health checks are probed every few seconds, so they're dropped.
+                .AddAspNetCoreInstrumentation(options =>
+                    options.Filter = context => !context.Request.Path.StartsWithSegments("/health"))
+                // HttpClient creates its own spans since .NET 9; listening to its source is enough.
+                .AddSource("System.Net.Http")
+                // Turns SqlClient's diagnostic events into spans. EF Core goes through SqlClient,
+                // so every query and SaveChanges shows up.
+                .AddSqlClientInstrumentation())
+            .WithMetrics(metrics => metrics
+                // ASP.NET Core, Kestrel, HttpClient and the runtime publish their own meters; listening is enough.
+                .AddMeter("Microsoft.AspNetCore.Hosting", "Microsoft.AspNetCore.Server.Kestrel", "System.Net.Http", "System.Runtime"))
+            // Sends the rendered message along with the template, so the backend shows the actual text.
+            .WithLogging(configureBuilder: null, configureOptions: options => options.IncludeFormattedMessage = true);
+
+        // OTEL_EXPORTER_OTLP_ENDPOINT is the standard variable every OpenTelemetry SDK reads (set in compose.yaml and
+        // launchSettings.json). Without it nothing is exported, instead of retrying a collector that isn't there.
+        // OTLP is vendor-neutral: the Aspire Dashboard, Grafana, Elastic and Azure Monitor all accept it.
+        if (!string.IsNullOrWhiteSpace(configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
+        {
+            services.AddOpenTelemetry().UseOtlpExporter();
+        }
     }
 
     private static void AddErrorHandling(this IServiceCollection services)
