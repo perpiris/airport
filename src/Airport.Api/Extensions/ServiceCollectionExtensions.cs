@@ -1,4 +1,5 @@
 using System.Globalization;
+using Airport.Api.ErrorHandling;
 using Serilog;
 using Serilog.Formatting.Compact;
 using Serilog.Sinks.SystemConsole.Themes;
@@ -11,6 +12,17 @@ namespace Airport.Api.Extensions;
 public static class ServiceCollectionExtensions
 {
     public static IServiceCollection AddApi(this IServiceCollection services, IConfiguration configuration,
+        IHostEnvironment environment)
+    {
+        services.AddLogging(configuration, environment);
+        services.AddControllers();
+        services.AddOpenApi();
+        services.AddErrorHandling();
+
+        return services;
+    }
+
+    private static void AddLogging(this IServiceCollection services, IConfiguration configuration,
         IHostEnvironment environment)
     {
         services.AddSerilog((serviceProvider, config) =>
@@ -42,10 +54,25 @@ public static class ServiceCollectionExtensions
                     retainedFileCountLimit: 31);
             }
         });
+    }
 
-        services.AddControllers();
-        services.AddOpenApi();
+    private static void AddErrorHandling(this IServiceCollection services)
+    {
+        // Runs for every ProblemDetails response: from GlobalExceptionHandler, [ApiController] validation,
+        // status code pages (404/405) and, later, authentication. TryAdd keeps a code that was already set.
+        services.AddProblemDetails(options => options.CustomizeProblemDetails = context =>
+            context.ProblemDetails.Extensions.TryAdd("code", context.HttpContext.Response.StatusCode switch
+            {
+                StatusCodes.Status400BadRequest => "validation_failed",
+                StatusCodes.Status401Unauthorized => "unauthorized",
+                StatusCodes.Status403Forbidden => "forbidden",
+                StatusCodes.Status404NotFound => "not_found",
+                StatusCodes.Status405MethodNotAllowed => "method_not_allowed",
+                StatusCodes.Status415UnsupportedMediaType => "unsupported_media_type",
+                >= StatusCodes.Status500InternalServerError => "server_error",
+                _ => "error"
+            }));
 
-        return services;
+        services.AddExceptionHandler<GlobalExceptionHandler>();
     }
 }

@@ -16,6 +16,8 @@ public static class WebApplicationExtensions
         }
 
         app.UseSerilogRequestLogging();
+        app.UseExceptionHandler();
+        app.UseStatusCodePages(); // empty 4xx/5xx responses get a ProblemDetails body
         app.UseAuthorization();
         app.MapControllers();
 
