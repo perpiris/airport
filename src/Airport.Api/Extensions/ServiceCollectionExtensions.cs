@@ -1,5 +1,8 @@
 using System.Globalization;
 using Airport.Api.ErrorHandling;
+using Airport.Infrastructure.Identity;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
 using Serilog;
 using Serilog.Formatting.Compact;
 using Serilog.Sinks.SystemConsole.Themes;
@@ -18,8 +21,23 @@ public static class ServiceCollectionExtensions
         services.AddControllers();
         services.AddOpenApi();
         services.AddErrorHandling();
+        services.AddAuth();
 
         return services;
+    }
+
+    private static void AddAuth(this IServiceCollection services)
+    {
+        services.AddAuthentication(IdentityConstants.BearerScheme)
+            .AddBearerToken(IdentityConstants.BearerScheme);
+
+        services.AddAuthorizationBuilder()
+            .SetFallbackPolicy(new AuthorizationPolicyBuilder()
+                .RequireAuthenticatedUser()
+                .Build());
+
+        new IdentityBuilder(typeof(ApplicationUser), typeof(IdentityRole<Guid>), services)
+            .AddApiEndpoints();
     }
 
     private static void AddLogging(this IServiceCollection services, IConfiguration configuration,

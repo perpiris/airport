@@ -15,10 +15,12 @@ try
     builder.Services
         .AddDomain()
         .AddApplication()
-        .AddInfrastructure()
+        .AddInfrastructure(builder.Configuration)
         .AddApi(builder.Configuration, builder.Environment);
 
     WebApplication app = builder.Build();
+
+    await app.ApplyMigrationsInDevelopmentAsync();
     app.UseApi();
 
     app.Run();
