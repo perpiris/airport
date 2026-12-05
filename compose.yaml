@@ -1,6 +1,53 @@
+# Local development stack: SQL Server + the API + the Aspire Dashboard.
+#   docker compose up --build    start everything (API at http://localhost:5001, dashboard at http://localhost:18888)
+#   docker compose down          stop (the database is kept in the sqlserver-data volume)
+#   docker compose down -v       stop and delete the database
+#
+# The sa password below is for this local development container only; never reuse it anywhere else.
+# Running the API from the IDE: the same connection string, with localhost, is in user secrets.
+
 name: airport
 
 services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2025-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer # free edition for development and testing
+      MSSQL_SA_PASSWORD: Dev-03868b1d8ab0dbb5499a17cd-Aa1
+    ports:
+      - "1433:1433" # also reachable from your machine (Rider, SSMS, VS Code) on localhost,1433
+    volumes:
+      - sqlserver-data:/var/opt/mssql
+    healthcheck:
+      # Healthy once SQL Server accepts logins, not just when the container has started.
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" -b -o /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # One-off job: creates the Airport database if it doesn't exist yet, then exits.
+  # EF Core migrations will create the tables inside it.
+  sqlserver-init:
+    image: mcr.microsoft.com/mssql/server:2025-latest
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    entrypoint:
+      - /opt/mssql-tools18/bin/sqlcmd
+      - -C
+      - -S
+      - sqlserver
+      - -U
+      - sa
+      - -P
+      - Dev-03868b1d8ab0dbb5499a17cd-Aa1
+      - -b
+      - -Q
+      - IF DB_ID('Airport') IS NULL CREATE DATABASE Airport;
+    restart: "no"
+
   api:
     build:
       context: .
@@ -11,4 +58,26 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ASPNETCORE_HTTP_PORTS: "8080"
+      # Overrides ConnectionStrings:Airport. "sqlserver" is the service name above, resolved by Docker's network.
+      # TrustServerCertificate is needed because the dev SQL Server uses a self-signed certificate.
+      ConnectionStrings__Airport: "Server=sqlserver,1433;Database=Airport;User Id=sa;Password=Dev-03868b1d8ab0dbb5499a17cd-Aa1;Encrypt=True;TrustServerCertificate=True"
+      # Where traces, metrics and logs go (OTLP over gRPC). "aspire-dashboard" is the service name below.
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://aspire-dashboard:18889"
+    depends_on:
+      sqlserver-init:
+        condition: service_completed_successfully
     restart: unless-stopped
+
+  # Shows traces, metrics and structured logs sent over OTLP. Keeps data in memory only: a restart clears it.
+  # Any OTLP backend could take its place (Grafana, Elastic, Azure Monitor) without a code change in the API.
+  aspire-dashboard:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:13.6
+    environment:
+      # No login for a local, single-user tool. Never expose it like this outside your machine.
+      ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
+    ports:
+      - "18888:18888" # UI at http://localhost:18888
+      - "4317:18889" # OTLP gRPC, for the API when it runs from the IDE (see launchSettings.json)
+
+volumes:
+  sqlserver-data:

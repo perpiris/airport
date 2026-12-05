@@ -24,6 +24,10 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
 COPY --from=build /app/publish .
 
+# Outside Development the API writes rolling log files to /app/logs.
+# /app belongs to root, so create the folder for the non-root user.
+RUN mkdir -p /app/logs && chown app:app /app/logs
+
 # The base image listens on 8080 and provides a non-root "app" user.
 USER app
 EXPOSE 8080
