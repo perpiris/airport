@@ -1,3 +1,5 @@
+using Serilog;
+
 namespace Airport.Api.Extensions;
 
 /// <summary>
@@ -13,6 +15,7 @@ public static class WebApplicationExtensions
             app.UseSwaggerUI(options => options.SwaggerEndpoint("/openapi/v1.json", "Airport API"));
         }
 
+        app.UseSerilogRequestLogging();
         app.UseAuthorization();
         app.MapControllers();
 
